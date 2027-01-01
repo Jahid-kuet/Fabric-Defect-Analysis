@@ -299,3 +299,62 @@ def test_xai_bbox_metrics() -> None:
     assert m["iou_heat"] == pytest.approx(1.0)
     assert m["relevance_score"] == pytest.approx(1.0)
     assert m["n_eval"] == 1
+
+
+def test_discover_kaggle_3level_datasets(tmp_path: Path) -> None:
+    base = tmp_path / "kaggle" / "input" / "datasets"
+    c_dir = base / "afiahr" / "chenab-7defects"
+    a_dir = base / "nexuswho" / "aitex-fabric-image-database"
+    t_dir = base / "angelolmg" / "tilda-400"
+    (c_dir / "train" / "images").mkdir(parents=True)
+    (c_dir / "data.yaml").write_text("nc: 7\nnames: ['a']\n", encoding="utf-8")
+    (a_dir / "Defect_images").mkdir(parents=True)
+    (a_dir / "NODefect_images").mkdir(parents=True)
+    (a_dir / "Mask_images").mkdir(parents=True)
+    (t_dir / "images").mkdir(parents=True)
+    (t_dir / "labels").mkdir(parents=True)
+    (t_dir / "masks").mkdir(parents=True)
+
+    roots = [tmp_path / "empty_raw", tmp_path / "kaggle" / "input"]
+    assert discover_dataset_dir("chenab", search_roots=roots) == c_dir
+    assert discover_dataset_dir("aitex", search_roots=roots) == a_dir
+    assert discover_dataset_dir("tilda", search_roots=roots) == t_dir
+
+
+def test_aitex_and_flat_yolo_tilda_loaders(tmp_path: Path) -> None:
+    # Mock AITEX (must ignore Mask_images)
+    aitex = tmp_path / "aitex"
+    for d in ("Defect_images", "NODefect_images", "Mask_images"):
+        (aitex / d).mkdir(parents=True)
+    for i in range(10):
+        (aitex / "NODefect_images" / f"00{i}_000_00.png").write_bytes(b"ok")
+    for i in range(10):
+        (aitex / "Defect_images" / f"00{i}_002_00.png").write_bytes(b"def")
+    for i in range(5):
+        (aitex / "Mask_images" / f"00{i}_002_00_mask.png").write_bytes(b"mask")
+
+    p_a, y_a, n_a, b_a, m_a = load_dataset_with_metadata(aitex)
+    assert m_a["format"] == "aitex"
+    assert n_a == ["normal", "defect_002"]
+    assert len(p_a) == 20 and b_a is None
+    assert all("Mask_images" not in p for p in p_a)
+
+    # Mock flat YOLO TILDA-400 (must ignore masks, preserve bboxes & normal images)
+    tilda = tmp_path / "tilda"
+    for d in ("images", "labels", "masks"):
+        (tilda / d).mkdir(parents=True)
+    for i in range(6):
+        (tilda / "images" / f"n{i}.png").write_bytes(b"ok")
+        (tilda / "labels" / f"n{i}.txt").write_text("", encoding="utf-8")
+        (tilda / "masks" / f"n{i}.png").write_bytes(b"mask")
+    for i in range(6):
+        (tilda / "images" / f"d{i}.png").write_bytes(b"def")
+        (tilda / "labels" / f"d{i}.txt").write_text("1 0.5 0.5 0.3 0.3\n", encoding="utf-8")
+
+    p_t, y_t, n_t, b_t, m_t = load_dataset_with_metadata(tilda)
+    assert m_t["format"] == "yolov8_flat"
+    assert n_t == ["normal", "defect_1"]
+    assert len(p_t) == 12 and b_t is not None
+    assert sum(1 for y in y_t if y == 0) == 6
+    assert sum(1 for y in y_t if y == 1) == 6
+    assert all("masks" not in p for p in p_t)

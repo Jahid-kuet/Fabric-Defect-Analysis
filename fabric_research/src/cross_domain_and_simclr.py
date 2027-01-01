@@ -62,13 +62,49 @@ _DATASET_ALIASES: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def _looks_like_dataset_dir(d: Path) -> bool:
+    """True when directory directly contains recognized dataset markers."""
+    markers = ("data.yaml", "Defect_images", "NODefect_images", "images", "train", "valid")
+    if any((d / m).exists() for m in markers):
+        return True
+    try:
+        return any(c.is_dir() and c.name.lower() not in ("datasets", "input") for c in d.iterdir()) and any(
+            c.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp", ".webp") for c in d.rglob("*") if c.is_file()
+        )
+    except OSError:
+        return False
+
+
+def _walk_dirs(root: Path, max_depth: int = 4) -> List[Tuple[int, Path]]:
+    """Breadth-first directory walk up to max_depth levels below root."""
+    out: List[Tuple[int, Path]] = []
+    queue: List[Tuple[int, Path]] = [(0, root)]
+    while queue:
+        depth, cur = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        try:
+            children = sorted([c for c in cur.iterdir() if c.is_dir()])
+        except OSError:
+            continue
+        for c in children:
+            out.append((depth + 1, c))
+            queue.append((depth + 1, c))
+    return out
+
+
 def discover_dataset_dir(
     dataset_key: str,
     search_roots: Optional[Sequence[str | Path]] = None,
 ) -> Optional[Path]:
-    """Auto-discover a public fabric dataset folder locally or inside /kaggle/input/."""
+    """Auto-discover a public fabric dataset folder locally or inside /kaggle/input/.
+
+    Walks up to 4 levels deep to support both `/kaggle/input/<slug>` and newer
+    Kaggle `/kaggle/input/datasets/<owner>/<slug>` mounts.
+    """
     key = dataset_key.lower()
     aliases = _DATASET_ALIASES.get(key, (key,))
+    skip_names = {"datasets", "input", "raw", "mask_images", "masks", "labels", "images", "train", "valid", "test"}
 
     roots: List[Path] = []
     if search_roots is not None:
@@ -84,23 +120,27 @@ def discover_dataset_dir(
         if direct.is_dir():
             return direct
 
-    # 2. Alias substring match across top-level & second-level directories
+    # 2. Alias match walking up to depth 4 (preferring real dataset roots)
+    matches: List[Tuple[int, int, Path]] = []
     for root in roots:
         if not root.exists():
             continue
-        candidates = [d for d in root.iterdir() if d.is_dir()]
-        for d in sorted(candidates):
+        for depth, d in _walk_dirs(root, max_depth=4):
             name_l = d.name.lower()
-            if any(alias in name_l for alias in aliases):
-                return d
-        for d in sorted(candidates):
-            try:
-                sub_dirs = [sd for sd in d.iterdir() if sd.is_dir()]
-            except OSError:
+            if name_l in skip_names:
                 continue
-            for sd in sorted(sub_dirs):
-                if any(alias in sd.name.lower() for alias in aliases):
-                    return sd
+            if any(alias in name_l for alias in aliases):
+                has_marker = 0 if (
+                    (d / "data.yaml").is_file()
+                    or ((d / "Defect_images").is_dir() and (d / "NODefect_images").is_dir())
+                    or ((d / "images").is_dir() and (d / "labels").is_dir())
+                    or (d / "train" / "images").is_dir()
+                ) else 1
+                matches.append((has_marker, depth, d))
+
+    if matches:
+        matches.sort(key=lambda t: (t[0], t[1], str(t[2])))
+        return matches[0][2]
 
     return None
 

@@ -371,9 +371,14 @@ def run_all_tracks(
         ([0, 2, 3, 4, 5], [1, 6]),  # Hold out color_issues & selvet
     ]
     if num_classes < 7:
-        k_unk = max(1, num_classes // 4)
-        all_c = list(range(num_classes))
-        os_partitions = [(all_c[:-k_unk], all_c[-k_unk:])]
+        if num_classes >= 3:
+            k_unk = max(1, num_classes // 4)
+            all_c = list(range(num_classes))
+            os_partitions = [
+                (all_c[:-k_unk], all_c[-k_unk:]),
+            ]
+        else:
+            os_partitions = []
 
     os_methods = ["MSP", "Energy", "Mahalanobis", "FreqProto_OW_EVT"]
     os_metrics_by_method: Dict[str, List[Dict[str, float]]] = {m: [] for m in os_methods}
@@ -386,8 +391,10 @@ def run_all_tracks(
         yk = np.asarray([k_map[c] for c in y_np[k_mask]], dtype=np.int64)
         k_indices = np.where(k_mask)[0]
         u_indices = np.where(u_mask)[0]
+        if len(u_indices) < 2 or min(int((yk == c).sum()) for c in np.unique(yk)) < 4:
+            continue
 
-        sss = StratifiedShuffleSplit(n_splits=1, test_size=0.35, random_state=100 + p_idx)
+        sss = StratifiedShuffleSplit(n_splits=1, test_size=0.40, random_state=100 + p_idx)
         sub_tr, sub_eval = next(sss.split(np.arange(len(yk)), yk))
         # Split sub_eval into calibration (for EVT threshold) & test known (zero leakage)
         sss_cal = StratifiedShuffleSplit(n_splits=1, test_size=0.5, random_state=200 + p_idx)
@@ -447,13 +454,17 @@ def run_all_tracks(
                     "auroc": round(om["auroc"], 4),
                 }
 
-    track2_summary = {
-        m: {
-            k: float(np.mean([r[k] for r in os_metrics_by_method[m]]))
-            for k in ["auroc", "aupr_out", "fpr_at_95tpr", "oscr", "h_score"]
+    track2_summary = (
+        {
+            m: {
+                k: float(np.mean([r[k] for r in os_metrics_by_method[m]]))
+                for k in ["auroc", "aupr_out", "fpr_at_95tpr", "oscr", "h_score"]
+            }
+            for m in os_methods
         }
-        for m in os_methods
-    }
+        if any(os_metrics_by_method.values())
+        else {}
+    )
 
     # ------------------------------------------------------------------
     # TRACK 3: Replay-Free Few-Shot Class-Incremental Continual Learning
@@ -461,31 +472,35 @@ def run_all_tracks(
     k_shots_list = [1, 5, 10]
     fscil_methods = ["Naive_FineTune", "Frozen_Prototype_Mean", "FreqProto_Analytic_FSCIL"]
     fscil_summary: Dict[str, Dict[str, Dict[str, float]]] = {}
-    base_cls = [0, 1, 2, 3, 4] if num_classes >= 7 else list(range(num_classes - 1))
+    base_cls = [0, 1, 2, 3, 4] if num_classes >= 7 else list(range(max(2, num_classes - 1)))
     novel_cls = [c for c in range(num_classes) if c not in base_cls]
 
     base_idx = np.where(np.isin(y_np, base_cls))[0]
     novel_idx = np.where(np.isin(y_np, novel_cls))[0]
-    sss_b = StratifiedShuffleSplit(n_splits=1, test_size=0.3, random_state=42)
-    b_tr_rel, b_te_rel = next(sss_b.split(np.arange(len(base_idx)), y_np[base_idx]))
-    b_tr_idx, b_te_idx = base_idx[b_tr_rel], base_idx[b_te_rel]
+    run_fscil = len(novel_cls) >= 1 and len(novel_idx) >= 2 and min(int((y_np[base_idx] == c).sum()) for c in base_cls) >= 3
+    if run_fscil:
+        sss_b = StratifiedShuffleSplit(n_splits=1, test_size=0.3, random_state=42)
+        b_tr_rel, b_te_rel = next(sss_b.split(np.arange(len(base_idx)), y_np[base_idx]))
+        b_tr_idx, b_te_idx = base_idx[b_tr_rel], base_idx[b_te_rel]
 
-    # Train base FreqProto adapter on base classes only
-    res_base = train_adapter_variant(
-        v_sp_all[b_tr_idx], v_fr_all[b_tr_idx], labels[b_tr_idx],
-        v_sp_all[b_te_idx], v_fr_all[b_te_idx],
-        num_classes=len(base_cls),
-        variant="FreqProto_OW_Full",
-        seed=42,
-        device=device,
-        epochs=epochs,
-    )
-    base_adapter = res_base["adapter"].eval()
-    with torch.no_grad():
-        z_novel_pool = base_adapter(v_sp_all[novel_idx].to(device), v_fr_all[novel_idx].to(device))[0].cpu().numpy()
-    y_novel_pool = y_np[novel_idx]
-    z_b_tr, y_b_tr = res_base["z_tr"], y_np[b_tr_idx]
-    z_b_te, y_b_te = res_base["z_te"], y_np[b_te_idx]
+        # Train base FreqProto adapter on base classes only
+        res_base = train_adapter_variant(
+            v_sp_all[b_tr_idx], v_fr_all[b_tr_idx], labels[b_tr_idx],
+            v_sp_all[b_te_idx], v_fr_all[b_te_idx],
+            num_classes=len(base_cls),
+            variant="FreqProto_OW_Full",
+            seed=42,
+            device=device,
+            epochs=epochs,
+        )
+        base_adapter = res_base["adapter"].eval()
+        with torch.no_grad():
+            z_novel_pool = base_adapter(v_sp_all[novel_idx].to(device), v_fr_all[novel_idx].to(device))[0].cpu().numpy()
+        y_novel_pool = y_np[novel_idx]
+        z_b_tr, y_b_tr = res_base["z_tr"], y_np[b_tr_idx]
+        z_b_te, y_b_te = res_base["z_te"], y_np[b_te_idx]
+    else:
+        k_shots_list = []
 
     for k_shot in k_shots_list:
         ep_metrics: Dict[str, List[Dict[str, float]]] = {m: [] for m in fscil_methods}
@@ -785,10 +800,13 @@ def main() -> None:
     print(f"  Tables CSV   -> {out_csv}")
     print("  Track 1 Macro-F1:", {k: round(v["macro_f1_mean"], 3) for k, v in summary["track1_closed_set_ablation"].items()})
     print("  Track 2 Open-Set AUROC:", {k: round(v["auroc"], 3) for k, v in summary["track2_openset_recognition"].items()})
-    print(
-        "  Track 3 (5-shot) Forgetting:",
-        {k: round(v["forgetting_rate"], 3) for k, v in summary["track3_continual_fscil"]["5-shot"].items()},
-    )
+    if "5-shot" in summary["track3_continual_fscil"]:
+        print(
+            "  Track 3 (5-shot) Forgetting:",
+            {k: round(v["forgetting_rate"], 3) for k, v in summary["track3_continual_fscil"]["5-shot"].items()},
+        )
+    if summary.get("track5_xai_bbox_metrics"):
+        print("  Track 5 XAI BBox:", {k: round(v, 4) if isinstance(v, float) else v for k, v in summary["track5_xai_bbox_metrics"].items()})
 
 
 if __name__ == "__main__":

@@ -455,27 +455,197 @@ def load_yolov8_classification_dataset(
     return paths, labels, class_names, bboxes_all, meta
 
 
+_IGNORED_CLASS_DIRS = {
+    "mask", "masks", "mask_images", "labels", "annotations", "gt", "ground_truth", "__pycache__"
+}
+
+
+def _find_subdir_pair(root: Path, name_a: str, name_b: str) -> Optional[Path]:
+    """Find root (or 1 level deep) containing both directories name_a and name_b."""
+    if (root / name_a).is_dir() and (root / name_b).is_dir():
+        return root
+    try:
+        subs = sorted([d for d in root.iterdir() if d.is_dir()])
+    except OSError:
+        return None
+    for sd in subs:
+        if (sd / name_a).is_dir() and (sd / name_b).is_dir():
+            return sd
+    return None
+
+
+def _load_aitex_dataset(
+    root: Path,
+    min_code_count: int = 8,
+    min_other_count: int = 6,
+) -> Tuple[List[str], List[int], List[str], None, Dict[str, Any]]:
+    """Load Kaggle AITEX layout (`Defect_images/` + `NODefect_images/`; ignores `Mask_images/`)."""
+    import re
+    from collections import Counter
+
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
+    no_def_dir = root / "NODefect_images"
+    def_dir = root / "Defect_images"
+
+    normal_files = sorted([p for p in no_def_dir.rglob("*") if p.is_file() and p.suffix.lower() in exts])
+    defect_files = sorted([p for p in def_dir.rglob("*") if p.is_file() and p.suffix.lower() in exts])
+
+    code_re = re.compile(r"^\d+_(\d+)_\d+")
+    parsed_defects: List[Tuple[Path, str]] = []
+    for p in defect_files:
+        m = code_re.match(p.stem)
+        code = m.group(1) if m else "unk"
+        parsed_defects.append((p, code))
+
+    code_counts = Counter(c for _, c in parsed_defects)
+    keep_codes = sorted([c for c, cnt in code_counts.items() if cnt >= min_code_count])
+    rare_count = sum(cnt for c, cnt in code_counts.items() if c not in keep_codes)
+
+    paths: List[str] = []
+    labels: List[int] = []
+
+    if len(keep_codes) == 0:
+        # Fallback: binary normal vs defect
+        class_names = ["normal", "defect"]
+        for p in normal_files:
+            paths.append(str(p)); labels.append(0)
+        for p, _ in parsed_defects:
+            paths.append(str(p)); labels.append(1)
+    else:
+        class_names = ["normal"] + [f"defect_{c}" for c in keep_codes]
+        use_other = rare_count >= min_other_count
+        if use_other:
+            class_names.append("other_defect")
+        code_to_id = {c: i + 1 for i, c in enumerate(keep_codes)}
+        other_id = len(class_names) - 1 if use_other else None
+
+        for p in normal_files:
+            paths.append(str(p)); labels.append(0)
+        for p, c in parsed_defects:
+            if c in code_to_id:
+                paths.append(str(p)); labels.append(code_to_id[c])
+            elif other_id is not None:
+                paths.append(str(p)); labels.append(other_id)
+
+    meta: Dict[str, Any] = {
+        "format": "aitex",
+        "resolved_root": str(root),
+        "num_labeled": len(paths),
+        "num_empty_skipped": 0,
+        "num_multiclass_images": 0,
+        "raw_defect_codes": dict(sorted(code_counts.items())),
+        "class_counts": [int(sum(1 for y in labels if y == c)) for c in range(len(class_names))],
+    }
+    return paths, labels, class_names, None, meta
+
+
+def _load_flat_yolo_dataset(
+    root: Path,
+    min_class_count: int = 4,
+) -> Tuple[List[str], List[int], List[str], List[List[Tuple[int, float, float, float, float]]], Dict[str, Any]]:
+    """Load flat YOLO layout (`images/` + `labels/`; ignores `masks/`), e.g., Kaggle TILDA-400."""
+    from collections import Counter
+
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
+    img_dir = root / "images"
+    lbl_dir = root / "labels"
+
+    yaml_names: Optional[List[str]] = None
+    if (root / "data.yaml").is_file():
+        try:
+            yaml_names = _parse_yolo_data_yaml(root / "data.yaml")
+        except Exception:
+            yaml_names = None
+
+    img_files = sorted([p for p in img_dir.rglob("*") if p.is_file() and p.suffix.lower() in exts])
+    raw_items: List[Tuple[str, str, List[Tuple[int, float, float, float, float]]]] = []
+    num_multiclass = 0
+
+    for img_p in img_files:
+        lbl_p = lbl_dir / f"{img_p.stem}.txt"
+        boxes: List[Tuple[int, float, float, float, float]] = []
+        if lbl_p.is_file():
+            for ln in lbl_p.read_text(encoding="utf-8", errors="replace").splitlines():
+                parsed = _parse_yolo_label_line(ln)
+                if parsed is not None:
+                    boxes.append(parsed)
+        if not boxes:
+            raw_items.append((str(img_p), "normal", []))
+        else:
+            if len({b[0] for b in boxes}) > 1:
+                num_multiclass += 1
+            primary_box = max(boxes, key=lambda b: (b[3] * b[4], -b[0]))
+            cid = int(primary_box[0])
+            cname = yaml_names[cid] if (yaml_names and 0 <= cid < len(yaml_names)) else f"defect_{cid}"
+            raw_items.append((str(img_p), cname, boxes))
+
+    counts = Counter(cn for _, cn, _ in raw_items)
+    valid_names = sorted([cn for cn, cnt in counts.items() if cnt >= min_class_count])
+    if "normal" in valid_names:
+        valid_names = ["normal"] + [cn for cn in valid_names if cn != "normal"]
+    name_to_id = {cn: i for i, cn in enumerate(valid_names)}
+
+    paths: List[str] = []
+    labels: List[int] = []
+    bboxes_all: List[List[Tuple[int, float, float, float, float]]] = []
+    dropped_rare = 0
+
+    for p_str, cn, boxes in raw_items:
+        if cn not in name_to_id:
+            dropped_rare += 1
+            continue
+        paths.append(p_str)
+        labels.append(name_to_id[cn])
+        bboxes_all.append(boxes)
+
+    meta: Dict[str, Any] = {
+        "format": "yolov8_flat",
+        "resolved_root": str(root),
+        "num_labeled": len(paths),
+        "num_empty_skipped": 0,
+        "num_dropped_rare_classes": dropped_rare,
+        "num_multiclass_images": num_multiclass,
+        "class_counts": [int(sum(1 for y in labels if y == c)) for c in range(len(valid_names))],
+    }
+    return paths, labels, valid_names, bboxes_all, meta
+
+
 def load_dataset_with_metadata(
     root_dir: str | Path,
 ) -> Tuple[List[str], List[int], List[str], Optional[List[List[Tuple[int, float, float, float, float]]]], Dict[str, Any]]:
-    """Auto-detect YOLOv8 vs class-folder layout and return paths, labels, names, bboxes, meta."""
+    """Auto-detect split YOLOv8, AITEX, flat YOLO (TILDA-400), or class-folder layout."""
     root = Path(root_dir)
     if not root.exists():
         raise FileNotFoundError(f"Dataset directory not found: {root}")
 
+    # 1. Split YOLOv8 (data.yaml + train/valid/test)
     if _find_yolo_root(root) is not None:
         paths, labels, class_names, bboxes, meta = load_yolov8_classification_dataset(root)
         return paths, labels, class_names, bboxes, meta
 
-    # Class-folder layout (drill down 1 level if single wrapper directory)
+    # 2. AITEX (Defect_images + NODefect_images, ignores Mask_images)
+    aitex_root = _find_subdir_pair(root, "Defect_images", "NODefect_images")
+    if aitex_root is not None:
+        return _load_aitex_dataset(aitex_root)
+
+    # 3. Flat YOLO (images + labels, ignores masks — e.g. Kaggle TILDA-400)
+    flat_yolo_root = _find_subdir_pair(root, "images", "labels")
+    if flat_yolo_root is not None:
+        return _load_flat_yolo_dataset(flat_yolo_root)
+
+    # 4. Generic class-folder layout (strictly ignores masks/labels directories)
     exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
     scan_root = root
-    class_dirs = sorted([d for d in scan_root.iterdir() if d.is_dir()])
+    class_dirs = sorted(
+        [d for d in scan_root.iterdir() if d.is_dir() and d.name.lower() not in _IGNORED_CLASS_DIRS]
+    )
     if len(class_dirs) == 1 and not any(p.suffix.lower() in exts for p in class_dirs[0].iterdir() if p.is_file()):
         scan_root = class_dirs[0]
-        class_dirs = sorted([d for d in scan_root.iterdir() if d.is_dir()])
+        class_dirs = sorted(
+            [d for d in scan_root.iterdir() if d.is_dir() and d.name.lower() not in _IGNORED_CLASS_DIRS]
+        )
     if not class_dirs:
-        raise ValueError(f"No class subdirectories or data.yaml found in {root}")
+        raise ValueError(f"No valid class subdirectories or recognized dataset format found in {root}")
 
     paths: List[str] = []
     labels: List[int] = []
