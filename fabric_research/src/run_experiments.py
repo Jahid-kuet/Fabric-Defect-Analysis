@@ -36,7 +36,7 @@ if str(ROOT) not in sys.path:
 from src.datasets_registry import (
     apply_factory_degradation,
     create_synthetic_textile_benchmark,
-    load_image_folder_dataset,
+    load_dataset_with_metadata,
 )
 from src.etf_prototypes import AdaptiveTempETFLoss, compute_class_temperatures, generate_simplex_etf
 from src.frequency_features import RadialSpectralExtractor
@@ -48,6 +48,7 @@ from src.metrics_utils import (
     compute_openset_metrics,
     compute_oscr_curve,
     compute_rmg_inspection_cost,
+    compute_xai_bbox_metrics,
     holm_bonferroni,
     paired_bootstrap_ci,
 )
@@ -72,10 +73,13 @@ def load_real_images_to_tensor(
     from PIL import Image
 
     imgs = []
-    for p in paths:
+    total = len(paths)
+    for i, p in enumerate(paths):
         im = Image.open(p).convert("RGB").resize((img_size, img_size))
         arr = np.asarray(im, dtype=np.float32) / 255.0
         imgs.append(np.transpose(arr, (2, 0, 1)))
+        if (i + 1) % 500 == 0 or (i + 1) == total:
+            print(f"  Loaded {i + 1}/{total} images ({img_size}x{img_size})")
     return torch.from_numpy(np.stack(imgs, axis=0)).float(), torch.tensor(labels, dtype=torch.long)
 
 
@@ -242,13 +246,14 @@ def run_all_tracks(
     else:
         device = torch.device(device_str)
 
+    bboxes_all = None
     if dataset_name == "synthetic":
         images, labels, class_names, data_meta = create_synthetic_textile_benchmark(seed=42, img_size=64)
         is_synthetic = True
     else:
         if data_dir is None:
             data_dir = ROOT / "data" / "raw" / dataset_name
-        paths, raw_labels, class_names = load_image_folder_dataset(data_dir)
+        paths, raw_labels, class_names, bboxes_all, ds_meta = load_dataset_with_metadata(data_dir)
         img_sz = 224 if backbone_name != "cpu_tiny" else 64
         images, labels = load_real_images_to_tensor(paths, raw_labels, img_size=img_sz)
         counts = [int((labels == c).sum().item()) for c in range(len(class_names))]
@@ -258,6 +263,10 @@ def run_all_tracks(
             "img_size": img_sz,
             "class_names": class_names,
             "class_counts": counts,
+            "format": ds_meta.get("format", "unknown"),
+            "num_empty_skipped": ds_meta.get("num_empty_skipped", 0),
+            "num_multiclass_images": ds_meta.get("num_multiclass_images", 0),
+            "split_counts": ds_meta.get("split_counts", {}),
         }
         is_synthetic = False
 
@@ -624,6 +633,18 @@ def run_all_tracks(
     _, spec_maps = freq_extractor(sample_imgs, return_spectrum=True)
     heatmaps, hm_preds = vis_model.compute_patch_heatmap(sample_imgs)
 
+    xai_bbox_metrics: Dict[str, Any] = {}
+    if bboxes_all is not None and len(te_idx) > 0:
+        eval_idx = te_idx[: min(len(te_idx), 256)]
+        hm_chunks = []
+        for s_i in range(0, len(eval_idx), 32):
+            batch_i = eval_idx[s_i : s_i + 32]
+            b_hm, _ = vis_model.compute_patch_heatmap(images[batch_i].to(device))
+            hm_chunks.append(b_hm.cpu().numpy())
+        all_hm = np.concatenate(hm_chunks, axis=0)
+        eval_boxes = [bboxes_all[int(k)] for k in eval_idx]
+        xai_bbox_metrics = compute_xai_bbox_metrics(all_hm, eval_boxes, threshold=0.5)
+
     xai_samples_path = ROOT / "results" / f"xai_samples_{mode}.npz"
     np.savez_compressed(
         xai_samples_path,
@@ -686,6 +707,7 @@ def run_all_tracks(
         "track4_degradation_robustness": degradation_summary,
         "track4_rmg_cost_curve": cost_curve,
         "track5_clustering_full": cluster_full,
+        "track5_xai_bbox_metrics": xai_bbox_metrics,
         "xai_samples_file": str(xai_samples_path.name),
         "stats_summary": stats_summary,
     }

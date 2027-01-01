@@ -279,3 +279,59 @@ def cohens_d(a: Sequence[float], b: Sequence[float]) -> float:
     if std < 1e-12:
         return 0.0
     return float(np.mean(d) / std)
+
+
+def compute_xai_bbox_metrics(
+    heatmaps: np.ndarray,
+    bboxes_list: Sequence[Sequence[Tuple[int, float, float, float, float]]],
+    threshold: float = 0.5,
+) -> Dict[str, float]:
+    """Quantitative localization metrics against ground-truth YOLO bounding boxes.
+
+    Matches Islam et al. (2026) XAI evaluation:
+      - iou_heat: IoU between binarized heatmap (hm >= threshold) and GT bbox mask
+      - point_acc: Pointing Accuracy (1 if argmax pixel lies inside GT bbox mask)
+      - relevance_score: fraction of heatmap intensity falling inside GT bbox mask
+    """
+    hms = np.asarray(heatmaps, dtype=np.float64)
+    if hms.ndim != 3:
+        raise ValueError(f"Expected 3D heatmaps [N, H, W], got shape {hms.shape}")
+
+    ious: List[float] = []
+    points: List[float] = []
+    relevances: List[float] = []
+
+    _, h, w = hms.shape
+    for i, boxes in enumerate(bboxes_list):
+        if i >= len(hms) or not boxes:
+            continue
+        gt_mask = np.zeros((h, w), dtype=bool)
+        for _cls, cx, cy, bw, bh in boxes:
+            x0 = int(np.clip(np.floor((cx - 0.5 * bw) * w), 0, w - 1))
+            x1 = int(np.clip(np.ceil((cx + 0.5 * bw) * w), x0 + 1, w))
+            y0 = int(np.clip(np.floor((cy - 0.5 * bh) * h), 0, h - 1))
+            y1 = int(np.clip(np.ceil((cy + 0.5 * bh) * h), y0 + 1, h))
+            gt_mask[y0:y1, x0:x1] = True
+        if not gt_mask.any():
+            continue
+
+        hm = np.clip(hms[i], 0.0, None)
+        pred_mask = hm >= float(threshold)
+        inter = float(np.logical_and(pred_mask, gt_mask).sum())
+        union = float(np.logical_or(pred_mask, gt_mask).sum())
+        ious.append(inter / union if union > 0 else 0.0)
+
+        py, px = np.unravel_index(int(np.argmax(hm)), (h, w))
+        points.append(1.0 if gt_mask[py, px] else 0.0)
+
+        total_energy = float(hm.sum())
+        relevances.append(float(hm[gt_mask].sum()) / total_energy if total_energy > 1e-12 else 0.0)
+
+    if not ious:
+        return {"iou_heat": float("nan"), "point_acc": float("nan"), "relevance_score": float("nan"), "n_eval": 0}
+    return {
+        "iou_heat": float(np.mean(ious)),
+        "point_acc": float(np.mean(points)),
+        "relevance_score": float(np.mean(relevances)),
+        "n_eval": len(ious),
+    }

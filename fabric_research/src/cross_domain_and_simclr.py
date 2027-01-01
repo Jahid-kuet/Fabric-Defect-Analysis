@@ -55,7 +55,7 @@ from src.run_experiments import (
 
 
 _DATASET_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "chenab": ("chenab", "fabric-defect-chenab", "chenab-textile"),
+    "chenab": ("chenab", "fabric-defect-chenab", "chenab-textile", "fabricdd", "fabricdd.v2i", "fabric-defect"),
     "aitex": ("aitex", "aitex-fabric", "afid"),
     "tilda": ("tilda", "tilda-400", "tilda_400", "tilda400"),
     "mvtec_textile": ("mvtec_textile", "mvtec-ad", "mvtec", "carpet"),
@@ -74,7 +74,7 @@ def discover_dataset_dir(
     if search_roots is not None:
         roots.extend(Path(r) for r in search_roots)
     else:
-        roots.extend([ROOT / "data" / "raw", Path("/kaggle/input")])
+        roots.extend([ROOT / "data" / "raw", ROOT.parent, Path("/kaggle/input")])
 
     # 1. Exact direct child match under each root
     for root in roots:

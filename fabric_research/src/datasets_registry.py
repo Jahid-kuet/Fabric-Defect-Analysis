@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -299,27 +299,212 @@ def create_synthetic_textile_benchmark(
     return x_tensor, y_tensor, list(SYNTHETIC_CLASS_NAMES), meta
 
 
+def _parse_yolo_data_yaml(yaml_path: Path) -> List[str]:
+    """Pure-Python parser for YOLOv8 data.yaml class names (no PyYAML required)."""
+    import ast
+    import re
+
+    text = yaml_path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+
+    # Format 1: inline list -> names: ['a', 'b', ...]
+    for line in lines:
+        m = re.match(r"^\s*names\s*:\s*(\[.*\])\s*$", line)
+        if m:
+            parsed = ast.literal_eval(m.group(1))
+            return [str(x).strip() for x in parsed]
+
+    # Format 2: YAML mapping -> names:\n  0: a\n  1: b  OR list items -> - a
+    names_map: Dict[int, str] = {}
+    names_list: List[str] = []
+    in_names = False
+    for line in lines:
+        if re.match(r"^\s*names\s*:\s*$", line):
+            in_names = True
+            continue
+        if in_names:
+            if not line.strip() or line.strip().startswith("#"):
+                continue
+            if not line.startswith((" ", "\t")):
+                break
+            m_kv = re.match(r"^\s*(\d+)\s*:\s*['\"]?(.+?)['\"]?\s*$", line)
+            if m_kv:
+                names_map[int(m_kv.group(1))] = m_kv.group(2).strip()
+                continue
+            m_li = re.match(r"^\s*-\s*['\"]?(.+?)['\"]?\s*$", line)
+            if m_li:
+                names_list.append(m_li.group(1).strip())
+                continue
+            break
+
+    if names_map:
+        return [names_map[k] for k in sorted(names_map.keys())]
+    if names_list:
+        return names_list
+    raise ValueError(f"Could not parse class names from {yaml_path}")
+
+
+def _find_yolo_root(root: Path) -> Optional[Path]:
+    """Return directory containing data.yaml (checking root and 1 level deep)."""
+    if (root / "data.yaml").is_file():
+        return root
+    try:
+        sub_dirs = sorted([d for d in root.iterdir() if d.is_dir()])
+    except OSError:
+        return None
+    for sd in sub_dirs:
+        if (sd / "data.yaml").is_file():
+            return sd
+    return None
+
+
+def _parse_yolo_label_line(line: str) -> Optional[Tuple[int, float, float, float, float]]:
+    """Parse one YOLO box (5 cols) or polygon segmentation (>5 cols) line."""
+    parts = line.strip().split()
+    if len(parts) < 5:
+        return None
+    cls_id = int(float(parts[0]))
+    vals = [float(v) for v in parts[1:]]
+    if len(vals) == 4:
+        cx, cy, w, h = vals
+    else:
+        # Polygon segmentation: x1 y1 x2 y2 ... -> convert to enclosing bbox
+        xs = vals[0::2]
+        ys = vals[1::2]
+        if not xs or not ys:
+            return None
+        x0, x1 = max(0.0, min(xs)), min(1.0, max(xs))
+        y0, y1 = max(0.0, min(ys)), min(1.0, max(ys))
+        cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+        w, h = max(0.0, x1 - x0), max(0.0, y1 - y0)
+    return (cls_id, float(np.clip(cx, 0.0, 1.0)), float(np.clip(cy, 0.0, 1.0)), float(np.clip(w, 0.0, 1.0)), float(np.clip(h, 0.0, 1.0)))
+
+
+def load_yolov8_classification_dataset(
+    root_dir: str | Path,
+) -> Tuple[List[str], List[int], List[str], List[List[Tuple[int, float, float, float, float]]], Dict[str, Any]]:
+    """Load a YOLOv8 detection/segmentation dataset for classification + XAI bbox eval.
+
+    - Auto-drills 1 level down if `data.yaml` lives inside a wrapper subfolder.
+    - Reads splits in ('train', 'valid', 'val', 'test').
+    - Skips empty-label (0-box) images while recording audit counts.
+    - Picks each image's primary label from the **largest bounding-box area** (w * h)
+      while keeping ALL boxes for downstream bounding-box XAI evaluation.
+    """
+    root = Path(root_dir)
+    if not root.exists():
+        raise FileNotFoundError(f"Dataset directory not found: {root}")
+    yolo_root = _find_yolo_root(root)
+    if yolo_root is None:
+        raise FileNotFoundError(f"No data.yaml found in {root} or its immediate subdirectories")
+
+    class_names = _parse_yolo_data_yaml(yolo_root / "data.yaml")
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
+
+    paths: List[str] = []
+    labels: List[int] = []
+    bboxes_all: List[List[Tuple[int, float, float, float, float]]] = []
+    split_tags: List[str] = []
+
+    num_empty = 0
+    num_multiclass = 0
+    split_counts: Dict[str, int] = {}
+
+    for split_name in ("train", "valid", "val", "test"):
+        img_dir = yolo_root / split_name / "images"
+        lbl_dir = yolo_root / split_name / "labels"
+        if not img_dir.is_dir():
+            continue
+        img_files = sorted([p for p in img_dir.iterdir() if p.is_file() and p.suffix.lower() in exts])
+        kept = 0
+        norm_split = "valid" if split_name == "val" else split_name
+        for img_p in img_files:
+            lbl_p = lbl_dir / f"{img_p.stem}.txt"
+            if not lbl_p.is_file():
+                num_empty += 1
+                continue
+            boxes: List[Tuple[int, float, float, float, float]] = []
+            for ln in lbl_p.read_text(encoding="utf-8", errors="replace").splitlines():
+                parsed = _parse_yolo_label_line(ln)
+                if parsed is not None and 0 <= parsed[0] < len(class_names):
+                    boxes.append(parsed)
+            if not boxes:
+                num_empty += 1
+                continue
+            if len({b[0] for b in boxes}) > 1:
+                num_multiclass += 1
+            # Deterministic primary class: box with largest normalized area (w * h)
+            primary_box = max(boxes, key=lambda b: (b[3] * b[4], -b[0]))
+            paths.append(str(img_p))
+            labels.append(int(primary_box[0]))
+            bboxes_all.append(boxes)
+            split_tags.append(norm_split)
+            kept += 1
+        split_counts[norm_split] = kept
+
+    meta: Dict[str, Any] = {
+        "format": "yolov8",
+        "resolved_root": str(yolo_root),
+        "num_labeled": len(paths),
+        "num_empty_skipped": num_empty,
+        "num_multiclass_images": num_multiclass,
+        "split_counts": split_counts,
+        "official_split_tags": split_tags,
+        "class_counts": [int(sum(1 for y in labels if y == c)) for c in range(len(class_names))],
+    }
+    return paths, labels, class_names, bboxes_all, meta
+
+
+def load_dataset_with_metadata(
+    root_dir: str | Path,
+) -> Tuple[List[str], List[int], List[str], Optional[List[List[Tuple[int, float, float, float, float]]]], Dict[str, Any]]:
+    """Auto-detect YOLOv8 vs class-folder layout and return paths, labels, names, bboxes, meta."""
+    root = Path(root_dir)
+    if not root.exists():
+        raise FileNotFoundError(f"Dataset directory not found: {root}")
+
+    if _find_yolo_root(root) is not None:
+        paths, labels, class_names, bboxes, meta = load_yolov8_classification_dataset(root)
+        return paths, labels, class_names, bboxes, meta
+
+    # Class-folder layout (drill down 1 level if single wrapper directory)
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
+    scan_root = root
+    class_dirs = sorted([d for d in scan_root.iterdir() if d.is_dir()])
+    if len(class_dirs) == 1 and not any(p.suffix.lower() in exts for p in class_dirs[0].iterdir() if p.is_file()):
+        scan_root = class_dirs[0]
+        class_dirs = sorted([d for d in scan_root.iterdir() if d.is_dir()])
+    if not class_dirs:
+        raise ValueError(f"No class subdirectories or data.yaml found in {root}")
+
+    paths: List[str] = []
+    labels: List[int] = []
+    class_names: List[str] = []
+    for cdir in class_dirs:
+        files = sorted([p for p in cdir.rglob("*") if p.is_file() and p.suffix.lower() in exts])
+        if not files:
+            continue
+        class_names.append(cdir.name)
+        cid = len(class_names) - 1
+        for f in files:
+            paths.append(str(f))
+            labels.append(cid)
+
+    meta = {
+        "format": "image_folder",
+        "resolved_root": str(scan_root),
+        "num_labeled": len(paths),
+        "num_empty_skipped": 0,
+        "num_multiclass_images": 0,
+        "class_counts": [int(sum(1 for y in labels if y == c)) for c in range(len(class_names))],
+    }
+    return paths, labels, class_names, None, meta
+
+
 def load_image_folder_dataset(
     root_dir: str | Path,
     img_size: int = 224,
 ) -> Tuple[List[str], List[int], List[str]]:
-    """Scan a real dataset folder structured as root_dir/<class_name>/*.{png,jpg,jpeg,bmp,webp}."""
-    root = Path(root_dir)
-    if not root.exists():
-        raise FileNotFoundError(f"Dataset directory not found: {root}")
-    exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
-    class_dirs = sorted([d for d in root.iterdir() if d.is_dir()])
-    if not class_dirs:
-        raise ValueError(f"No class subdirectories found in {root}")
-    paths: List[str] = []
-    labels: List[int] = []
-    class_names: List[str] = []
-    for idx, cdir in enumerate(class_dirs):
-        files = sorted([p for p in cdir.rglob("*") if p.suffix.lower() in exts])
-        if not files:
-            continue
-        class_names.append(cdir.name)
-        for f in files:
-            paths.append(str(f))
-            labels.append(len(class_names) - 1)
+    """Load either a YOLOv8 dataset (auto-detected) or <class_name>/*.{png,jpg,...} folder."""
+    paths, labels, class_names, _, _ = load_dataset_with_metadata(root_dir)
     return paths, labels, class_names

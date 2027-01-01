@@ -1,0 +1,49 @@
+{
+  "dataset": "chenab",
+  "seed": 42,
+  "splits": [
+    {
+      "split": 0,
+      "known_classes": [
+        1,
+        2,
+        3,
+        4,
+        6
+      ],
+      "unknown_classes": [
+        0,
+        5
+      ]
+    },
+    {
+      "split": 1,
+      "known_classes": [
+        0,
+        1,
+        4,
+        5,
+        6
+      ],
+      "unknown_classes": [
+        2,
+        3
+      ]
+    },
+    {
+      "split": 2,
+      "known_classes": [
+        1,
+        2,
+        3,
+        5,
+        6
+      ],
+      "unknown_classes": [
+        0,
+        4
+      ]
+    }
+  ],
+  "manifest_sha256": "cd861e015bba0188a6d0859ce2ff34f0fd5f195020a6df80d40ff7a071b11c59"
+}

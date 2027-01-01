@@ -1,0 +1,77 @@
+{
+  "dataset": "chenab",
+  "seed": 42,
+  "episodes": [
+    {
+      "episode": 0,
+      "base_classes": [
+        1,
+        2,
+        4,
+        5,
+        6
+      ],
+      "novel_classes": [
+        0,
+        3
+      ]
+    },
+    {
+      "episode": 1,
+      "base_classes": [
+        0,
+        1,
+        2,
+        3,
+        6
+      ],
+      "novel_classes": [
+        4,
+        5
+      ]
+    },
+    {
+      "episode": 2,
+      "base_classes": [
+        0,
+        1,
+        2,
+        5,
+        6
+      ],
+      "novel_classes": [
+        3,
+        4
+      ]
+    },
+    {
+      "episode": 3,
+      "base_classes": [
+        0,
+        1,
+        2,
+        4,
+        6
+      ],
+      "novel_classes": [
+        3,
+        5
+      ]
+    },
+    {
+      "episode": 4,
+      "base_classes": [
+        0,
+        3,
+        4,
+        5,
+        6
+      ],
+      "novel_classes": [
+        1,
+        2
+      ]
+    }
+  ],
+  "manifest_sha256": "10a466a4ac0b69afc8d5df909148eb886e1d7b42f8c22e2a36bbada8f163e466"
+}

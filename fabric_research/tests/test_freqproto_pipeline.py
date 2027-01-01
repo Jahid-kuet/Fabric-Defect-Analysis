@@ -20,13 +20,19 @@ from src.cross_domain_and_simclr import (
     nt_xent_loss,
     pretrain_simclr,
 )
-from src.datasets_registry import apply_factory_degradation, create_synthetic_textile_benchmark
+from src.datasets_registry import (
+    apply_factory_degradation,
+    create_synthetic_textile_benchmark,
+    load_dataset_with_metadata,
+    load_image_folder_dataset,
+)
 from src.etf_prototypes import AdaptiveTempETFLoss, compute_class_temperatures, generate_simplex_etf
 from src.frequency_features import RadialSpectralExtractor
 from src.metrics_utils import (
     compute_ece,
     compute_openset_metrics,
     compute_rmg_inspection_cost,
+    compute_xai_bbox_metrics,
     holm_bonferroni,
     nadeau_bengio_ttest,
 )
@@ -248,3 +254,48 @@ def test_cross_domain_smoke_outputs_and_fig7() -> None:
 
     fig7 = ROOT / "figures" / "fig7_cross_domain_and_simclr.png"
     assert fig7.exists() and fig7.stat().st_size > 10_000
+
+
+def test_yolov8_loader_and_wrapper(tmp_path: Path) -> None:
+    ds_root = tmp_path / "wrapper" / "fabricDD.v2i.yolov8"
+    img_dir = ds_root / "train" / "images"
+    lbl_dir = ds_root / "train" / "labels"
+    img_dir.mkdir(parents=True)
+    lbl_dir.mkdir(parents=True)
+    (ds_root / "data.yaml").write_text(
+        "nc: 3\nnames: ['alpha', 'beta', 'gamma']\n", encoding="utf-8"
+    )
+    # Create 3 dummy image files
+    for name in ("a.jpg", "b.jpg", "empty.jpg"):
+        (img_dir / name).write_bytes(b"fake")
+    # a.jpg -> single class 0
+    (lbl_dir / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    # b.jpg -> multi-box: tiny class 0 box vs large class 2 box -> primary must be 2
+    (lbl_dir / "b.txt").write_text(
+        "0 0.2 0.2 0.05 0.05\n2 0.5 0.5 0.4 0.5\n", encoding="utf-8"
+    )
+    # empty.jpg -> empty label -> must be skipped
+    (lbl_dir / "empty.txt").write_text("", encoding="utf-8")
+
+    paths, labels, names, bboxes, meta = load_dataset_with_metadata(tmp_path / "wrapper")
+    assert names == ["alpha", "beta", "gamma"]
+    assert len(paths) == 2
+    assert labels == [0, 2]
+    assert meta["num_empty_skipped"] == 1
+    assert meta["num_multiclass_images"] == 1
+    assert bboxes is not None and len(bboxes[1]) == 2
+
+    # Backward-compatible wrapper auto-detects YOLOv8
+    p2, l2, n2 = load_image_folder_dataset(tmp_path / "wrapper")
+    assert p2 == paths and l2 == labels and n2 == names
+
+
+def test_xai_bbox_metrics() -> None:
+    hm = np.zeros((1, 20, 20), dtype=np.float64)
+    hm[0, 5:15, 5:15] = 1.0  # exact match to centered 0.5x0.5 box
+    boxes = [[(0, 0.5, 0.5, 0.5, 0.5)]]
+    m = compute_xai_bbox_metrics(hm, boxes, threshold=0.5)
+    assert m["point_acc"] == pytest.approx(1.0)
+    assert m["iou_heat"] == pytest.approx(1.0)
+    assert m["relevance_score"] == pytest.approx(1.0)
+    assert m["n_eval"] == 1
