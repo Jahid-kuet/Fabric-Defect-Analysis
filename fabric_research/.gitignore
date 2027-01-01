@@ -1,0 +1,19 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Raw datasets & checkpoints (keep manifests/splits tracked)
+data/raw/
+*.pth
+*.pt
+*.onnx
+*.ckpt
+*.tar.gz
+*.zip
+
+# OS files
+.DS_Store
+Thumbs.db

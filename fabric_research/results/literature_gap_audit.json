@@ -1,0 +1,97 @@
+{
+  "audit_version": "1.0",
+  "project": "FreqProto-OW",
+  "papers_audited": 3,
+  "audits": {
+    "liu_kato_2026": {
+      "citation": "Liu & Kato (2026), JFST 82(7):153-160, doi:10.2115/fiberst.2026-0023",
+      "dataset_size": 120,
+      "dataset_public": false,
+      "requires_proprietary_cad": "Shima Seiki APEX Fiz",
+      "hardware": "NVIDIA RTX 4090 (FPS/latency not reported)",
+      "table2_reported_avg": {
+        "precision": 0.86,
+        "recall": 0.9,
+        "f1": 0.89
+      },
+      "table2_computed_avg": {
+        "precision": 0.875,
+        "recall": 0.8975,
+        "f1": 0.885
+      },
+      "precision_discrepancy": 0.015,
+      "weakest_category": "Weave Error",
+      "weakest_f1": 0.83,
+      "missing_capabilities": [
+        "defect_classification",
+        "open_set_rejection",
+        "explainable_ai",
+        "moving_loom_blur_and_low_light_eval",
+        "cost_sensitive_thresholding",
+        "runtime_fps_benchmark"
+      ]
+    },
+    "islam_etal_2026": {
+      "citation": "Islam et al. (2026), IEEE Access 14:57256-57281, doi:10.1109/access.2026.3678495",
+      "dataset": "Chenab Textile + Roboflow (~2800 images, 7 classes, single factory)",
+      "severe_imbalance": {
+        "stain_share_pct": ">50%",
+        "gray_stitch_approx": 300,
+        "selvet_approx": 290
+      },
+      "discrepancies": {
+        "abstract_best_temp_T01_acc": {
+          "fine_tuned": 91.4,
+          "top1": 91.97
+        },
+        "table9_simclr_r50_epoch50_T08_acc": 93.5,
+        "table11_macro_f1": 0.86,
+        "prose_claimed_macro_f1": 0.98,
+        "table13_ablation_f1": 0.9851,
+        "table13_reports_map50_on_classification_task": true
+      },
+      "missing_capabilities": [
+        "cross_domain_validation",
+        "open_set_recognition",
+        "continual_learning",
+        "adaptive_class_temperature",
+        "frequency_domain_features",
+        "cost_sensitive_thresholding",
+        "edge_fps_benchmark"
+      ]
+    },
+    "yan_2024": {
+      "citation": "Yan (2024), J. Ind. Intell. 2(4):218-229, doi:10.56578/jii020403",
+      "reported_latency_sec_per_slice": 1.1,
+      "effective_fps": 0.909,
+      "target_conveyor_fps_min": 30.0,
+      "speed_deficit_factor": 33.0,
+      "tabulated_images_for_psnr_ssim_vif": 5,
+      "psnr_range_db": [
+        7.53,
+        12.54
+      ],
+      "formula_typos": {
+        "eq6_intensity_labelled_S_at_white_pixel": 1.6667,
+        "eq6_correct_intensity_at_white_pixel": 1.0,
+        "eq21_psnr_factor_typo_ratio": 10.1,
+        "eq24_fdr_at_nTP50_nFP50": "division_by_zero",
+        "eq24_fdr_at_nTP50_nFP60": -6.0
+      },
+      "missing_capabilities": [
+        "deep_feature_representation",
+        "printed_or_complex_fabric_eval",
+        "public_benchmark_dataset",
+        "defect_classification",
+        "robust_quantile_threshold"
+      ]
+    }
+  },
+  "freqproto_ow_hypotheses": [
+    "H1: Adaptive-tau_c + Simplex ETF > Fixed-T contrastive on Macro-F1 & Minority-F1",
+    "H2: Dual-Domain (Spatial+2D-FFT) > Spatial-Only on weave/periodic & blurred fabrics",
+    "H3: Mahalanobis+Energy+Weibull EVT > MSP/Energy on Open-Set AUROC & OSCR",
+    "H4: Replay-Free Analytic FSCIL > Naive Fine-Tuning on Forgetting Rate & Harmonic Mean",
+    "H5: Cross-domain generalization Chenab -> AITEX / TILDA-400 (GPU phase)"
+  ]
+}
