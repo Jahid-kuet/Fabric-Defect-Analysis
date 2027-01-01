@@ -5,23 +5,28 @@ A clean, modular, publication-grade research repository bridging verified method
 - **Liu & Kato (2026)**, *JFST* 82(7):153–160 (`10.2115/fiberst.2026-0023`)
 - **Yan (2024)**, *J. Ind. Intell.* 2(4):218–229 (`10.56578/jii020403`)
 
-## Current Status: CPU-Complete & GPU-Ready
-- **Completed & Verified on CPU:**
+## Current Status: Complete — Real Kaggle GPU Benchmarks Verified (`Chenab`, `AITEX`, `TILDA-400`)
+- **Verified Real-GPU Results (Kaggle Free `T4 x2` — all 6 JSONs `is_synthetic_cpu_smoke: false`):**
+  - Full empirical report: [`docs/MILESTONE_2_REAL_GPU_RESULTS.md`](docs/MILESTONE_2_REAL_GPU_RESULTS.md)
+  - Camera-ready 300-DPI figures (`figures/fig1`–`fig7`, no synthetic banner)
+  - Populated IEEEtran manuscript: [`paper/main.tex`](paper/main.tex) + [`paper/references.bib`](paper/references.bib)
+- **Completed Infrastructure & Verification:**
   - Formal literature gap & arithmetic discrepancy audit (`src/audit_literature_gaps.py` → `results/literature_gap_audit.json`)
   - Complete mathematical specification & algorithms (`docs/METHODOLOGY_MATH_SPEC.md`, `docs/MILESTONE_1_GAP_AUDIT_AND_SAP.md`)
-  - Full PyTorch/NumPy/SciPy methodological implementation (`src/`)
-  - Public dataset registry & leak-free deterministic split generator (`src/datasets_registry.py`, `src/download_datasets.py`)
-  - End-to-end CPU smoke benchmark on procedural imbalanced 7-class synthetic textiles (`results/exp_summary_cpu_smoke.json`)
-  - 7 publication-quality 300-DPI figures (`figures/fig1`–`fig7`) stamped as synthetic CPU verification
-  - Faithful AMP-FP16 `SimCLR` baseline (`T=0.1` vs `T=0.8`) & Cross-Domain Few-Shot Transfer module (`src/cross_domain_and_simclr.py`, Hypothesis H5)
-  - Auto-discovery of mounted Kaggle `/kaggle/input/*` datasets
-  - Automated unit & integration test suite (`tests/test_freqproto_pipeline.py`)
-  - Self-contained one-run Kaggle/Colab GPU notebook (`notebooks/kaggle_gpu_freqproto_full.ipynb`) + playbook (`docs/GPU_EXECUTION_PLAYBOOK.md`)
-  - IEEEtran conference/journal LaTeX manuscript skeleton (`paper/main.tex`, `paper/references.bib`)
-- **Deferred to GPU Phase (~25–35 min on free Kaggle `T4 x2`):**
-  - Attaching public datasets (`Chenab`, `AITEX`, `TILDA-400`, `MVTec AD Textile`)
-  - Running `src/run_experiments.py --mode gpu_full` + `src/cross_domain_and_simclr.py --mode gpu_full`
-  - Replacing `\todo{...}` placeholders in `paper/main.tex` with real GPU results and regenerating figures (banner auto-removed)
+  - Native loaders for split YOLOv8 (`Chenab`), `AITEX`, and flat-YOLO (`TILDA-400`) with 3-level Kaggle auto-discovery
+  - Automated unit & real-GPU integrity test suite (`tests/test_freqproto_pipeline.py`)
+
+## Headline Real Kaggle GPU Results (Zero Cherry-Picking)
+
+| Benchmark / Track | Key Result |
+|---|---|
+| **vs. Islam et al. (2026) `SimCLR-ResNet50` (`Chenab`)** | `T=0.1` (`94.41%` FTAcc, `Macro-F1 0.9412`) > `T=0.8` (`91.77%`, `0.9167`); **`FreqProto-OW` (`DINOv2-S`, 164K params): `96.58%–97.52%` (`Macro-F1 0.9588–0.9687`, `ECE 0.0196–0.0265`)** |
+| **Track 1 Closed-Set (`DINOv2-S`)** | `Chenab` (5s): **`97.30%–97.67%`** (`Min-F1 0.9631`, `ARI 0.947`); `AITEX`: **`+4.67 pp`** Macro-F1 vs CE (`0.5160` vs `0.4693`); `TILDA-400`: **`+1.97 pp`** vs Spatial-Only (`0.8955`) |
+| **Track 2 Open-Set** | `AITEX`: **`FreqProto_OW_EVT` `AUROC 0.8193 / OSCR 0.6967`** (`+12.1 pp` vs MSP); `Chenab`: `Energy 0.9114` vs `FreqProto_OW_EVT 0.9050` |
+| **Track 3 Replay-Free 5-Shot FSCIL** | **`0.00%` forgetting** on `Chenab` (`53.8 ms`), `1.48%` `TILDA`, `2.65%` `AITEX` (vs `30.4–46.0%` naive fine-tune), diagnosing the **Neural Collapse Stability–Plasticity Paradox** (low novel acc `1.8–11.9%`) |
+| **Track 4 RMG Cost (`10:1` FN:FP)** | Cost per 100 patches cut by **`−38.1%`** (`Chenab`: `11.80→7.30`), **`−62.9%`** (`AITEX`: `100.00→37.10`), **`−46.3%`** (`TILDA`: `41.00→22.00`) |
+| **Track 5 Cross-Domain H5 (`Chenab→TILDA`, 20-shot)** | Raw frozen `DINOv2-S+2D-FFT` (`0.7573`) > `SimCLR-ResNet50` (`0.5620`) > collapsed adapter (`0.3712`) |
+| **Track 5 Zero-Box BBox XAI (`Chenab`, `n=256`)** | `PointAcc = 40.6%`, `IoU-Heat = 0.214`, `Relevance = 0.245` |
 
 ## Repository Layout
 ```text

@@ -1,0 +1,13 @@
+section,shot,method,accuracy,macro_f1,minority_f1,ece
+SimCLR_Temp_Audit,source_full,SimCLR_resnet50_T0.1,0.9441,0.9412,0.9596,0.0352
+SimCLR_Temp_Audit,source_full,SimCLR_resnet50_T0.8,0.9177,0.9167,0.9026,0.0404
+SimCLR_Temp_Audit,source_full,FreqProto_OW_Full,0.9752,0.9687,0.9455,0.0196
+CrossDomain_H5,5-shot,Target_Only_Linear,0.5426,0.536,nan,0.07
+CrossDomain_H5,5-shot,SimCLR_Source_Transfer,0.3874,0.3814,nan,0.1933
+CrossDomain_H5,5-shot,FreqProto_ZeroRetrain_Analytic,0.3442,0.3299,nan,0.1105
+CrossDomain_H5,10-shot,Target_Only_Linear,0.6528,0.6487,nan,0.1396
+CrossDomain_H5,10-shot,SimCLR_Source_Transfer,0.4667,0.4671,nan,0.0732
+CrossDomain_H5,10-shot,FreqProto_ZeroRetrain_Analytic,0.3689,0.3498,nan,0.1082
+CrossDomain_H5,20-shot,Target_Only_Linear,0.7594,0.7573,nan,0.217
+CrossDomain_H5,20-shot,SimCLR_Source_Transfer,0.565,0.562,nan,0.1128
+CrossDomain_H5,20-shot,FreqProto_ZeroRetrain_Analytic,0.3925,0.3712,nan,0.104

@@ -358,3 +358,29 @@ def test_aitex_and_flat_yolo_tilda_loaders(tmp_path: Path) -> None:
     assert sum(1 for y in y_t if y == 0) == 6
     assert sum(1 for y in y_t if y == 1) == 6
     assert all("masks" not in p for p in p_t)
+
+
+def test_real_gpu_results_and_latex_populated() -> None:
+    real_jsons = [
+        "exp_summary_chenab_dinov2_vits14.json",
+        "exp_summary_chenab_resnet50.json",
+        "exp_summary_aitex_dinov2_vits14.json",
+        "exp_summary_tilda_dinov2_vits14.json",
+        "cross_domain_simclr_chenab_to_aitex.json",
+        "cross_domain_simclr_chenab_to_tilda.json",
+    ]
+    for name in real_jsons:
+        p = ROOT / "results" / name
+        assert p.exists(), f"Missing real GPU JSON: {p}"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        assert d.get("is_synthetic_cpu_smoke") is False
+
+    for i in range(1, 8):
+        matches = list((ROOT / "figures").glob(f"fig{i}_*.png"))
+        assert len(matches) == 1 and matches[0].stat().st_size > 50_000
+
+    tex = (ROOT / "paper" / "main.tex").read_text(encoding="utf-8")
+    assert r"\todo{--}" not in tex
+    assert r"\todo{XX" not in tex
+    assert r"\todo{X." not in tex
+    assert (ROOT / "docs" / "MILESTONE_2_REAL_GPU_RESULTS.md").exists()

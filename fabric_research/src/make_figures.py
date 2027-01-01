@@ -83,9 +83,11 @@ def fig1_ablation(data: Dict[str, Any], out_dir: Path) -> Path:
     ax1.legend(loc="lower right")
 
     bars_e = ax2.bar(x, ece, color=[PALETTE["slate"]] * (len(keys) - 1) + [PALETTE["coral"]])
+    ece_max = max(ece) if ece else 0.1
+    ax2.set_ylim(0, ece_max * 1.25)
     for bar in bars_e:
         h = bar.get_height()
-        ax2.text(bar.get_x() + bar.get_width() / 2, h + 0.008, f"{h:.3f}", ha="center", va="bottom", fontsize=7.5)
+        ax2.text(bar.get_x() + bar.get_width() / 2, h + ece_max * 0.03, f"{h:.3f}", ha="center", va="bottom", fontsize=7.5)
     ax2.set_xticks(x)
     ax2.set_xticklabels([f"M{i+1}" for i in range(len(keys))], fontsize=9)
     ax2.set_ylabel("Expected Calibration Error (↓)")
