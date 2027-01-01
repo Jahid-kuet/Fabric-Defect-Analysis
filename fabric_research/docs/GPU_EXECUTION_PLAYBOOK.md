@@ -15,6 +15,10 @@ Everything in this repository is already implemented and CPU-verified. When you 
 
 ## Quick Command Sequence
 ```bash
+# 0. Clone the repository (or pull latest if already cloned)
+git clone https://github.com/Jahid-kuet/Fabric-Defect-Analysis.git
+cd Fabric-Defect-Analysis/fabric_research
+
 # 1. Verify dataset structure (auto-discovers both data/raw/ and /kaggle/input/*)
 python src/download_datasets.py --dataset all --verify
 

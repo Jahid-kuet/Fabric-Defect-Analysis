@@ -63,3 +63,6 @@ fabric_research/
 .\.venv\Scripts\python.exe src\make_figures.py --summary results\exp_summary_cpu_smoke.json --cross-domain results\cross_domain_simclr_cpu_smoke.json
 .\.venv\Scripts\pytest.exe tests\ -v
 ```
+
+## Repository Origin
+Synced on branch `main` at [Jahid-kuet/Fabric-Defect-Analysis](https://github.com/Jahid-kuet/Fabric-Defect-Analysis).
