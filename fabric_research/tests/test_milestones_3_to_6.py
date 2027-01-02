@@ -144,6 +144,31 @@ def test_logit_adjuster_and_mondrian_conformal() -> None:
     assert (ev["auto_pass_rate"] + ev["auto_reject_rate"] + ev["human_escalation_rate"]) == pytest.approx(1.0)
 
 
+def test_mondrian_conformal_exact_small_class_vacuous_guard() -> None:
+    """When ceil((n_c + 1) * (1 - alpha)) > n_c, quantile MUST return 1.0 (vacuous valid bound), never clip!"""
+    s5 = np.array([0.1, 0.2, 0.3, 0.4, 0.5])
+    assert MondrianConformalTriage._conformal_quantile(s5, alpha=0.10) == 1.0  # ceil(6*0.9)=6 > 5
+    s10 = np.linspace(0.05, 0.95, 10)
+    assert MondrianConformalTriage._conformal_quantile(s10, alpha=0.10) < 1.0  # ceil(11*0.9)=10 <= 10
+
+    # Rare class 2 has only 3 calibration samples -> MUST be flagged vacuous with 100% coverage!
+    p_cal = np.array([
+        [0.9, 0.05, 0.05]] * 12
+        + [[0.05, 0.9, 0.05]] * 12
+        + [[0.8, 0.15, 0.05]] * 3
+    )
+    y_cal = np.array([0] * 12 + [1] * 12 + [2] * 3)
+    cp = MondrianConformalTriage(alpha=0.10, mondrian=True, normal_class_idx=0).fit(p_cal, y_cal)
+    assert cp.vacuous_classes_ == [2]
+    assert cp.q_class_[2] == 1.0
+
+    p_te = np.array([[0.95, 0.04, 0.01], [0.05, 0.90, 0.05], [0.99, 0.009, 0.001]])
+    y_te = np.array([0, 1, 2])
+    ev = cp.evaluate(p_te, y_te)
+    assert ev["vacuous_classes"] == [2]
+    assert ev["per_class_coverage"][2] == 1.0
+
+
 def test_m36_notebook_and_smoke_artifacts() -> None:
     nb_p = ROOT / "notebooks" / "kaggle_gpu_milestones_3_to_6.ipynb"
     assert nb_p.exists()

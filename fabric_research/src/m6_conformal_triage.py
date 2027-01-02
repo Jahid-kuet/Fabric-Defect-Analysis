@@ -81,6 +81,7 @@ class MondrianConformalTriage:
         self.normal_class_idx = normal_class_idx
         self.q_global_: float = 1.0
         self.q_class_: Dict[int, float] = {}
+        self.vacuous_classes_: List[int] = []
 
     @staticmethod
     def _conformal_quantile(scores: np.ndarray, alpha: float) -> float:
@@ -88,7 +89,10 @@ class MondrianConformalTriage:
         if n == 0:
             return 1.0
         k = int(np.ceil((n + 1) * (1.0 - alpha)))
-        k = min(max(k, 1), n)
+        # Exact finite-sample guard: when (n+1)*(1-alpha) > n, return valid vacuous bound 1.0 (NEVER clip!)
+        if k > n:
+            return 1.0
+        k = max(k, 1)
         return float(np.sort(scores)[k - 1])
 
     def fit(self, probs_cal: np.ndarray, y_cal: np.ndarray) -> "MondrianConformalTriage":
@@ -98,13 +102,15 @@ class MondrianConformalTriage:
         self.q_global_ = self._conformal_quantile(nonconf, self.alpha)
 
         self.q_class_.clear()
+        self.vacuous_classes_ = []
         for c in range(p.shape[1]):
             sc = nonconf[y == c]
-            # Require at least 2 calibration items per class; else fallback to global quantile
-            if len(sc) >= 2:
-                self.q_class_[c] = self._conformal_quantile(sc, self.alpha)
+            n_c = len(sc)
+            if n_c == 0 or int(np.ceil((n_c + 1) * (1.0 - self.alpha))) > n_c:
+                self.q_class_[c] = 1.0
+                self.vacuous_classes_.append(int(c))
             else:
-                self.q_class_[c] = self.q_global_
+                self.q_class_[c] = self._conformal_quantile(sc, self.alpha)
         return self
 
     def predict_sets(self, probs: np.ndarray) -> np.ndarray:
@@ -160,6 +166,8 @@ class MondrianConformalTriage:
         return {
             "alpha": self.alpha,
             "mondrian": self.mondrian,
+            "q_global": round(self.q_global_, 6),
+            "vacuous_classes": list(self.vacuous_classes_),
             "marginal_coverage": marginal_cov,
             "worst_class_coverage": worst_cov,
             "per_class_coverage": per_class_cov,

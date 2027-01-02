@@ -24,7 +24,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from sklearn.model_selection import StratifiedShuffleSplit
+from sklearn.model_selection import ShuffleSplit, StratifiedShuffleSplit
 from torch.utils.data import DataLoader, TensorDataset
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -185,6 +185,19 @@ def _softmax_np(scores: np.ndarray, scale: float = 10.0) -> np.ndarray:
     return e / np.maximum(e.sum(axis=1, keepdims=True), 1e-12)
 
 
+def _safe_half_split(indices: np.ndarray, y_all: np.ndarray, seed: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Split `indices` 50/50 stratified when every present class has >=2 samples, else ShuffleSplit."""
+    y_sub = y_all[indices]
+    _, cnts = np.unique(y_sub, return_counts=True)
+    if len(cnts) >= 2 and int(cnts.min()) >= 2:
+        sss = StratifiedShuffleSplit(n_splits=1, test_size=0.50, random_state=int(seed))
+        r1, r2 = next(sss.split(np.arange(len(indices)), y_sub))
+    else:
+        ss = ShuffleSplit(n_splits=1, test_size=0.50, random_state=int(seed))
+        r1, r2 = next(ss.split(np.arange(len(indices))))
+    return indices[r1], indices[r2]
+
+
 def run_milestones_3_to_6(
     mode: str,
     dataset_name: str,
@@ -229,12 +242,14 @@ def run_milestones_3_to_6(
         )
         print(f"  Saved compact FP16 feature cache -> {cache_path} ({cache_path.stat().st_size / 1e6:.2f} MB)")
 
-    # Standard 60/20/20 train/cal/test split (strictly disjoint calibration fold!)
+    # Standard 60/20/20 train/cal/test split, then split cal into STRICTLY DISJOINT val_adj / cal_cp
+    # (PostHocLogitAdjuster sees ONLY val_adj_idx; MondrianConformalTriage sees ONLY cal_cp_idx!)
     sss1 = StratifiedShuffleSplit(n_splits=1, test_size=0.40, random_state=int(seeds[0]))
     tr_idx, eval_idx = next(sss1.split(np.arange(len(y_np)), y_np))
     sss2 = StratifiedShuffleSplit(n_splits=1, test_size=0.50, random_state=int(seeds[0]) + 100)
     cal_rel, te_rel = next(sss2.split(np.arange(len(eval_idx)), y_np[eval_idx]))
     cal_idx, te_idx = eval_idx[cal_rel], eval_idx[te_rel]
+    val_adj_idx, cal_cp_idx = _safe_half_split(cal_idx, y_np, seed=int(seeds[0]) + 200)
 
     # Train M2 base adapter (lambda_vf=0) vs M3 Variability-Floor adapter (lambda_vf=0.5)
     adapter_m2, protos_m2 = train_vf_or_base_adapter(
@@ -253,7 +268,8 @@ def run_milestones_3_to_6(
         return z.cpu().numpy(), l.cpu().numpy()
 
     z_m3_tr, l_m3_tr = _embed_logits(adapter_m3, protos_m3, tr_idx)
-    z_m3_cal, l_m3_cal = _embed_logits(adapter_m3, protos_m3, cal_idx)
+    z_m3_val_adj, l_m3_val_adj = _embed_logits(adapter_m3, protos_m3, val_adj_idx)
+    z_m3_cal_cp, l_m3_cal_cp = _embed_logits(adapter_m3, protos_m3, cal_cp_idx)
     z_m3_te, l_m3_te = _embed_logits(adapter_m3, protos_m3, te_idx)
 
     # ==================================================================
@@ -568,12 +584,23 @@ def run_milestones_3_to_6(
         p_tta, _ = adapt_and_predict_tta(adapter_m3, protos_m3, vs_d, vf_d, steps=6, lr=1.5e-3, device=device)
         p_both, _ = adapt_and_predict_tta(adapter_m3, protos_m3, vs_r, vf_r, steps=6, lr=1.5e-3, device=device)
 
+        # Streaming online mini-batch TTA (non-overlapping chunks of 32 images)
+        p_b32_chunks = []
+        for c_i in range(0, len(vs_r), 32):
+            pb_c, _ = adapt_and_predict_tta(
+                adapter_m3, protos_m3, vs_r[c_i : c_i + 32], vf_r[c_i : c_i + 32],
+                steps=6, lr=1.5e-3, device=device,
+            )
+            p_b32_chunks.append(pb_c.numpy())
+        p_b32 = np.concatenate(p_b32_chunks, axis=0)
+
         m5_degradation[dmode] = {}
         for m_name, probs in [
             ("M2_NoDefense", p_raw),
             ("M5_PhysicsRestore_Only", p_rest),
             ("M5_TTA_Only", p_tta.numpy()),
             ("M5_PhysicsRestore_plus_TTA", p_both.numpy()),
+            ("M5_PhysicsRestore_plus_OnlineBatch32_TTA", p_b32),
         ]:
             cm = compute_classification_metrics(y_np[te_idx], probs.argmax(axis=1), y_prob=probs, minority_classes=minority_classes)
             m5_degradation[dmode][m_name] = {
@@ -587,11 +614,11 @@ def run_milestones_3_to_6(
     # MILESTONE 6: Logit Adjustment & Mondrian Conformal 3-Way Triage
     # ==================================================================
     tr_counts = [max(int((y_np[tr_idx] == c).sum()), 1) for c in range(num_classes)]
-    adj = PostHocLogitAdjuster().fit(l_m3_cal, y_np[cal_idx], train_class_counts=tr_counts)
+    adj = PostHocLogitAdjuster().fit(l_m3_val_adj, y_np[val_adj_idx], train_class_counts=tr_counts)
     p_te_uncal = _softmax_np(l_m3_te, scale=1.0)
     p_te_temp = adj.transform(l_m3_te, use_prior_adj=False)
     p_te_adj = adj.transform(l_m3_te, use_prior_adj=True)
-    p_cal_adj = adj.transform(l_m3_cal, use_prior_adj=True)
+    p_cal_cp_adj = adj.transform(l_m3_cal_cp, use_prior_adj=True)
 
     m_uncal = compute_classification_metrics(y_np[te_idx], p_te_uncal.argmax(axis=1), y_prob=p_te_uncal, minority_classes=minority_classes)
     m_temp = compute_classification_metrics(y_np[te_idx], p_te_temp.argmax(axis=1), y_prob=p_te_temp, minority_classes=minority_classes)
@@ -599,8 +626,8 @@ def run_milestones_3_to_6(
 
     conformal_sweep = []
     for alpha in (0.05, 0.10, 0.15, 0.20):
-        cp_marg = MondrianConformalTriage(alpha=alpha, mondrian=False, normal_class_idx=normal_idx).fit(p_cal_adj, y_np[cal_idx])
-        cp_mond = MondrianConformalTriage(alpha=alpha, mondrian=True, normal_class_idx=normal_idx).fit(p_cal_adj, y_np[cal_idx])
+        cp_marg = MondrianConformalTriage(alpha=alpha, mondrian=False, normal_class_idx=normal_idx).fit(p_cal_cp_adj, y_np[cal_cp_idx])
+        cp_mond = MondrianConformalTriage(alpha=alpha, mondrian=True, normal_class_idx=normal_idx).fit(p_cal_cp_adj, y_np[cal_cp_idx])
         conformal_sweep.append({
             "alpha": alpha,
             "target_coverage": round(1.0 - alpha, 2),
@@ -609,6 +636,8 @@ def run_milestones_3_to_6(
         })
 
     m6_summary = {
+        "n_val_adj": int(len(val_adj_idx)),
+        "n_cal_cp": int(len(cal_cp_idx)),
         "fitted_temperature": round(adj.temperature_, 4),
         "fitted_prior_gamma": round(adj.gamma_, 4),
         "uncalibrated": {"macro_f1": float(m_uncal["macro_f1"]), "minority_f1": float(m_uncal["minority_f1"]), "ece": float(m_uncal["ece"])},
