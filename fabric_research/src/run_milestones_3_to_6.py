@@ -178,6 +178,19 @@ def _load_any_dataset(
     return imgs, labels, names, bboxes, meta, False
 
 
+def build_openset_partitions(num_classes: int) -> List[Tuple[List[int], List[int]]]:
+    """Return valid (known_classes, unknown_classes) 2-tuple partitions for any C >= 3."""
+    if num_classes >= 7:
+        return [
+            ([0, 1, 2, 3, 4], [5, 6]),
+            ([0, 1, 2, 5, 6], [3, 4]),
+            ([0, 2, 3, 4, 5], [1, 6]),
+        ]
+    if num_classes >= 3:
+        return [([c for c in range(num_classes) if c != u], [u]) for u in range(num_classes)]
+    return []
+
+
 def _softmax_np(scores: np.ndarray, scale: float = 10.0) -> np.ndarray:
     s = scores * scale
     s = s - s.max(axis=1, keepdims=True)
@@ -472,11 +485,7 @@ def run_milestones_3_to_6(
         patch_iso_all[i : i + 64] = mp["top_k_patch_anomaly"].cpu().numpy()
 
     # Open-set evaluation using held-out classes
-    os_partitions = (
-        [([0, 1, 2, 3, 4], [5, 6]), ([0, 1, 2, 5, 6], [3, 4]), ([0, 2, 3, 4, 5], [1, 6])]
-        if num_classes >= 7
-        else ([list(range(num_classes - 1)), [num_classes - 1]] if num_classes >= 3 else [])
-    )
+    os_partitions = build_openset_partitions(num_classes)
     os_methods_m4 = ["MSP", "Energy", "M2_Mahalanobis_EVT", "ViM_Only", "Patch_Isolation_Only", "M4_ViM_Patch_Energy"]
     os_acc_m4: Dict[str, List[Dict[str, float]]] = {m: [] for m in os_methods_m4}
 

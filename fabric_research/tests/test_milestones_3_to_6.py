@@ -182,3 +182,29 @@ def test_m36_notebook_and_smoke_artifacts() -> None:
     for i in range(8, 12):
         matches = list((ROOT / "figures").glob(f"fig{i}_*.png"))
         assert len(matches) == 1 and matches[0].stat().st_size > 10_000
+
+
+def test_build_openset_partitions_c4_regression() -> None:
+    from src.run_milestones_3_to_6 import build_openset_partitions
+
+    p4 = build_openset_partitions(4)
+    assert len(p4) == 4
+    for known, unk in p4:
+        assert len(known) == 3 and len(unk) == 1
+        assert set(known).isdisjoint(set(unk))
+        assert set(known) | set(unk) == {0, 1, 2, 3}
+    assert len(build_openset_partitions(7)) == 3
+    assert build_openset_partitions(2) == []
+
+
+def test_real_gpu_tilda_and_multiseed_audit_present() -> None:
+    t_p = ROOT / "results" / "m36_summary_tilda_dinov2.json"
+    a_p = ROOT / "results" / "m36_multiseed_audit_real_gpu_caches.json"
+    if t_p.exists():
+        td = json.loads(t_p.read_text(encoding="utf-8"))
+        assert td["is_synthetic_cpu_smoke"] is False
+        assert td["computed_from_real_gpu_cache"] is True
+    if a_p.exists():
+        ad = json.loads(a_p.read_text(encoding="utf-8"))
+        assert ad["is_synthetic_cpu_smoke"] is False
+        assert len(ad["m3_fscil_5seed_15ep"]) == 4

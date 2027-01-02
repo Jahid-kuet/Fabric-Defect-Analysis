@@ -7,6 +7,7 @@ __pycache__/
 
 # Raw datasets & checkpoints (keep manifests/splits tracked)
 data/raw/
+results/feature_cache_*.npz
 *.pth
 *.pt
 *.onnx
